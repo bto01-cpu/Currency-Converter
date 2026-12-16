@@ -1,6 +1,6 @@
 {
-  "name": "FX Live – Currency Converter",
-  "short_name": "FX Live",
+  "name": "BT Live – Currency Converter",
+  "short_name": "BT Live",
   "start_url": "./",
   "display": "standalone",
   "background_color": "#0f172a",
