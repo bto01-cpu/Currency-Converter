@@ -1,0 +1,211 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0f172a">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="FX Live">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon.svg">
+<title>FX Live – Currency Converter</title>
+<style>
+  :root {
+    --bg: #f5f7fb; --card: #fff; --text: #0f172a; --muted: #64748b;
+    --border: #e2e8f0; --accent: #2563eb; --up: #16a34a; --down: #dc2626;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #0b1120; --card: #111827; --text: #e5e7eb; --muted: #94a3b8; --border: #1f2937; --accent: #60a5fa; }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    background: var(--bg); color: var(--text);
+    padding: max(16px, env(safe-area-inset-top)) 16px max(24px, env(safe-area-inset-bottom));
+  }
+  main { max-width: 640px; margin: 0 auto; }
+  header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 16px; }
+  h1 { font-size: 1.4rem; margin: 0; }
+  .status { font-size: .8rem; color: var(--muted); display: flex; align-items: center; gap: 6px; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+  .dot.live { background: var(--up); animation: pulse 2s infinite; }
+  .dot.err { background: var(--down); }
+  @keyframes pulse { 50% { opacity: .35; } }
+  .card { background: var(--card); border: 1px solid var(--border); border-radius: 16px; padding: 16px; margin-bottom: 16px; }
+  label { display: block; font-size: .8rem; color: var(--muted); margin-bottom: 6px; }
+  .row { display: grid; grid-template-columns: 1fr auto 1fr; gap: 10px; align-items: end; }
+  input, select, button { font: inherit; color: var(--text); }
+  input, select {
+    width: 100%; padding: 14px 12px; font-size: 1.1rem; border-radius: 12px;
+    border: 1px solid var(--border); background: var(--bg);
+  }
+  input { font-size: 1.6rem; font-weight: 600; margin-bottom: 14px; }
+  #swap {
+    width: 48px; height: 50px; border-radius: 12px; border: 1px solid var(--border);
+    background: var(--bg); font-size: 1.3rem; cursor: pointer;
+  }
+  .result { margin-top: 18px; }
+  .result .big { font-size: 2.2rem; font-weight: 700; word-break: break-all; }
+  .result .rate { color: var(--muted); font-size: .9rem; margin-top: 4px; }
+  .chg { font-size: .9rem; font-weight: 600; }
+  .chg.up { color: var(--up); } .chg.down { color: var(--down); }
+  h2 { font-size: 1rem; margin: 0 0 10px; }
+  ul { list-style: none; margin: 0; padding: 0; }
+  li { display: flex; justify-content: space-between; padding: 12px 0; border-top: 1px solid var(--border); font-variant-numeric: tabular-nums; }
+  li:first-child { border-top: 0; }
+  li span:first-child { font-weight: 600; }
+  footer { font-size: .75rem; color: var(--muted); text-align: center; }
+  @media (min-width: 900px) { main { max-width: 900px; display: grid; grid-template-columns: 3fr 2fr; gap: 16px; } header, footer { grid-column: 1 / -1; } }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>FX Live</h1>
+    <div class="status"><span id="dot" class="dot"></span><span id="status">Loading…</span></div>
+  </header>
+
+  <section class="card">
+    <label for="amount">Amount</label>
+    <input id="amount" type="text" inputmode="decimal" value="100" autocomplete="off">
+    <div class="row">
+      <div><label for="from">From</label><select id="from"></select></div>
+      <button id="swap" aria-label="Swap currencies">⇄</button>
+      <div><label for="to">To</label><select id="to"></select></div>
+    </div>
+    <div class="result">
+      <div class="big" id="out">—</div>
+      <div class="rate"><span id="rate"></span> <span id="chg" class="chg"></span></div>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2 id="watchTitle">Watchlist</h2>
+    <ul id="watch"></ul>
+  </section>
+
+  <footer>
+    Rates refresh every <span id="every"></span>s. Source: <span id="src">—</span>.
+    Rates are indicative mid-market rates and may differ from your bank's.
+  </footer>
+</main>
+
+<script>
+const REFRESH_SECONDS = 60;
+const COMMON = ["USD","EUR","GBP","JPY","CAD","AUD","CHF","CNY","HKD","SGD","INR","MXN","KRW","NZD","SEK","NOK","BRL","ZAR","PHP","VND","THB","TWD"];
+const WATCH = ["EUR","GBP","JPY","CAD","MXN","CNY"];
+
+// Sources, tried in order. Each returns { base, rates: {CODE: number}, source }.
+// Coinbase updates roughly every minute; open.er-api.com is a daily fallback.
+const SOURCES = [
+  async base => {
+    const r = await fetch(`https://api.coinbase.com/v2/exchange-rates?currency=${base}`, { cache: "no-store" });
+    if (!r.ok) throw new Error("coinbase " + r.status);
+    const j = await r.json();
+    const rates = {};
+    for (const [k, v] of Object.entries(j.data.rates)) if (/^[A-Z]{3}$/.test(k)) rates[k] = parseFloat(v);
+    return { rates, source: "Coinbase (≈1 min)" };
+  },
+  async base => {
+    const r = await fetch(`https://open.er-api.com/v6/latest/${base}`, { cache: "no-store" });
+    const j = await r.json();
+    if (j.result !== "success") throw new Error("er-api");
+    return { rates: j.rates, source: "ExchangeRate-API (daily)" };
+  }
+];
+
+const $ = id => document.getElementById(id);
+const state = JSON.parse(localStorage.getItem("fx-state") || '{"from":"USD","to":"EUR","amount":"100"}');
+let rates = null, base = null, prevRate = null, lastUpdated = null;
+
+const names = new Intl.DisplayNames([navigator.language || "en"], { type: "currency" });
+const label = c => { try { return `${c} – ${names.of(c)}`; } catch { return c; } };
+const fmt = (n, cur) => {
+  try { return new Intl.NumberFormat(undefined, { style: "currency", currency: cur, maximumFractionDigits: n < 1 ? 6 : 2 }).format(n); }
+  catch { return n.toFixed(4) + " " + cur; }
+};
+
+function fillSelects(codes) {
+  for (const sel of [$("from"), $("to")]) {
+    const cur = sel.value;
+    sel.innerHTML = "";
+    const common = COMMON.filter(c => codes.includes(c));
+    const rest = codes.filter(c => !COMMON.includes(c)).sort();
+    for (const [title, list] of [["Popular", common], ["All", rest]]) {
+      const g = document.createElement("optgroup"); g.label = title;
+      for (const c of list) g.append(new Option(label(c), c));
+      sel.append(g);
+    }
+    sel.value = cur || (sel.id === "from" ? state.from : state.to);
+  }
+}
+
+async function load() {
+  const want = state.from;
+  for (const src of SOURCES) {
+    try {
+      const res = await src(want);
+      res.rates[want] = 1;
+      rates = res.rates; base = want; lastUpdated = new Date();
+      $("src").textContent = res.source;
+      if (!$("from").options.length) fillSelects(Object.keys(rates));
+      setStatus("live");
+      render();
+      return;
+    } catch (e) { console.warn(e); }
+  }
+  setStatus("err");
+}
+
+function setStatus(kind) {
+  $("dot").className = "dot " + (kind === "live" ? "live" : kind === "err" ? "err" : "");
+  $("status").textContent = kind === "err"
+    ? "Offline – showing last rates"
+    : "Updated " + lastUpdated.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+}
+
+function render() {
+  if (!rates || base !== state.from) return;
+  const amt = parseFloat(String(state.amount).replace(/,/g, "")) || 0;
+  const rate = rates[state.to];
+  if (!rate) return;
+  $("out").textContent = fmt(amt * rate, state.to);
+  $("rate").textContent = `1 ${state.from} = ${rate.toPrecision(6)} ${state.to}`;
+  const chg = $("chg");
+  if (prevRate && prevRate.pair === state.from + state.to && prevRate.v !== rate) {
+    const pct = (rate - prevRate.v) / prevRate.v * 100;
+    chg.textContent = (pct > 0 ? "▲ " : "▼ ") + Math.abs(pct).toFixed(3) + "%";
+    chg.className = "chg " + (pct > 0 ? "up" : "down");
+  } else if (!prevRate || prevRate.pair !== state.from + state.to) {
+    chg.textContent = ""; chg.className = "chg";
+  }
+  prevRate = { pair: state.from + state.to, v: rate };
+
+  $("watchTitle").textContent = `Watchlist (${fmt(amt, state.from)})`;
+  $("watch").innerHTML = "";
+  for (const c of WATCH.filter(c => c !== state.from && rates[c])) {
+    const li = document.createElement("li");
+    li.innerHTML = `<span>${c}</span><span>${fmt(amt * rates[c], c)}</span>`;
+    li.onclick = () => { state.to = c; $("to").value = c; save(); render(); };
+    $("watch").append(li);
+  }
+}
+
+function save() { localStorage.setItem("fx-state", JSON.stringify(state)); }
+
+$("amount").value = state.amount;
+$("every").textContent = REFRESH_SECONDS;
+$("amount").addEventListener("input", e => { state.amount = e.target.value; save(); render(); });
+$("from").addEventListener("change", e => { state.from = e.target.value; save(); load(); });
+$("to").addEventListener("change", e => { state.to = e.target.value; save(); render(); });
+$("swap").addEventListener("click", () => {
+  [state.from, state.to] = [state.to, state.from];
+  $("from").value = state.from; $("to").value = state.to; save(); load();
+});
+
+load();
+setInterval(() => { if (!document.hidden) load(); }, REFRESH_SECONDS * 1000);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) load(); });
+</script>
+</body>
+</html>
